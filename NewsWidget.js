@@ -1,6 +1,6 @@
-// News Widget 3.1 — Scriptable, iPhone home screen
-// Optional widget parameter: ynet / n12 / kan / rotter / hayom / calcalist / themarker (initial source)
-const NEWS_VERSION = '3.1';
+// News Widget 3.2 — Scriptable, iPhone home screen
+// Optional widget parameter: ynet / n12 / kan / rotter / calcalist / themarker (initial source)
+const NEWS_VERSION = '3.2';
 // One fixed font for every news headline, independent of source, length or widget family.
 const HEADLINE_FONT = 15;
 const HEADLINE_LINE_HEIGHT = Math.ceil(HEADLINE_FONT*1.27);
@@ -9,10 +9,11 @@ const sources = [
  {id:'n12',name:'N12',color:['2256A4','8CB6FF'],domain:'mako.co.il/news',home:'https://www.mako.co.il/news-dailynews'},
  {id:'kan',name:'כאן 11',color:['08796B','65D6C2'],home:'https://www.kan.org.il/newsflash/',kanFlash:true},
  {id:'rotter',name:'רוטר',color:['925710','E8B46F'],feed:'https://rotter.net/rss/rotternews.xml',home:'https://rotter.net/news.php?nws=1'},
- {id:'hayom',name:'ישראל היום',color:['A82D67','F2A3C8'],feed:'https://www.israelhayom.co.il/rss.xml',domain:'israelhayom.co.il/news',home:'https://www.israelhayom.co.il/news'},
  {id:'calcalist',name:'כלכליסט',color:['A52D32','F58C90'],feed:'https://www.calcalist.co.il/GeneralRSS/0,16335,L-3674,00.xml',domain:'calcalist.co.il',home:'https://www.calcalist.co.il/allnews'},
- {id:'themarker',name:'דה מרקר',color:['197A43','85D99E'],feed:'https://www.themarker.com/srv/tm-all-articles',domain:'themarker.com',home:'https://www.themarker.com/'}
+ {id:'themarker',name:'דה מרקר',color:['197A43','85D99E'],feed:'https://www.themarker.com/srv/tm-all-articles',domain:'themarker.com',home:'https://www.themarker.com/'},
+ {id:'shopping',name:'צרכנות',color:['8055B5','C4A3FA'],shopping:true,home:'https://t.me/s/AliBuy4'}
 ];
+const shoppingChannels=[{id:'AliBuy4',name:'AliBuy'},{id:'ineeditil',name:'I Need It'},{id:'KSPcoil',name:'KSP'}];
 const fm=FileManager.local(), path=fm.joinPath(fm.documentsDirectory(),'news-widget-v22-hebrew-cache.json');
 let cache={}; try {if(fm.fileExists(path)) cache=JSON.parse(fm.readString(path));}catch(e){}
 // Discard old Kan programme headlines; only verified flash-format results are retained.
@@ -84,7 +85,55 @@ async function loadKan(s){
  return kanItems(html,s);
 }
 function uniqueItems(items){const seen=new Set();return hebrewItems(items).filter(x=>{if(seen.has(x.title))return false;seen.add(x.title);return true;});}
-async function load(s){let items=[],mode='RSS';
+// Read two newest public posts per Telegram channel.
+function telegramItems(html,ch){
+ const tags=[...html.matchAll(/<div\b[^>]*\bdata-post\s*=\s*(["'])([A-Za-z0-9_]+)\/(\d+)\1[^>]*>/gi)];
+ const byId=new Map();
+ for(let i=0;i<tags.length;i++){
+  const tag=tags[i];if(tag[2].toLowerCase()!==ch.id.toLowerCase())continue;
+  const block=html.slice(tag.index,i+1<tags.length?tags[i+1].index:html.length);
+  const holder=tagMatches(block,'tgme_widget_message_text')[0];
+  let title='';
+  if(holder){
+   const raw=block.slice(holder.index+holder[0].length).split(/<\/div\s*>/i)[0];
+   title=clean(raw.replace(/<br\s*\/?>/gi,' ')).replace(/https?:\/\/[^\s]+/gi,' ').replace(/\s+/g,' ').trim();
+  }
+  if(!title)title='עדכון ללא טקסט – לצפייה בפוסט בטלגרם';
+  const dt=block.match(/<time\b[^>]*\bdatetime\s*=\s*(["'])(.*?)\1/i);
+  const date=dt?Date.parse(dt[2]):NaN;
+  const id=Number(tag[3]);if(!Number.isSafeInteger(id))continue;
+  byId.set(id,{title,url:'https://t.me/'+ch.id+'/'+id,date:Number.isFinite(date)?date:null,channel:ch.name,postId:id});
+ }
+ return [...byId.values()].sort((a,b)=>b.postId-a.postId).slice(0,2);
+}
+async function loadShopping(s){
+ const results=await Promise.all(shoppingChannels.map(async ch=>{
+  const key='telegram:'+ch.id;
+  try{
+   const html=await fetchText('https://t.me/s/'+ch.id,{'Accept':'text/html, */*'});
+   const items=telegramItems(html,ch);
+   if(!items.length)throw Error('No Telegram posts found');
+   const result={items,updated:Date.now(),stale:items.length<2};cache[key]=result;
+   return {ch,...result,cached:false};
+  }catch(e){
+   console.log(ch.id+': '+e);
+   return {ch,...(cache[key]||{items:[],updated:null}),stale:true,cached:true};
+  }
+ }));
+ const items=[];
+ for(const result of results){
+  items.push(...result.items.slice(0,2).map(item=>({...item,cached:result.cached})));
+  for(let i=result.items.length;i<2;i++)items.push({
+   title:result.items.length?'לא זמין עדכון נוסף':'לא ניתן לטעון עדכון מהערוץ',
+   channel:result.ch.name,url:'https://t.me/'+result.ch.id,date:null,unavailable:true
+  });
+ }
+ const dates=results.map(r=>r.updated).filter(Boolean);
+ const result={items,updated:dates.length?Math.min(...dates):null,stale:results.some(r=>r.stale),mode:'Telegram'};
+ cache[s.id]=result;return {...s,...result};
+}
+function displayTitle(item,fallback='—'){if(!item)return fallback;return item.channel?item.channel+' · '+item.title:item.title;}
+async function load(s){if(s.shopping)return loadShopping(s);let items=[],mode='RSS';
  try{if(s.kanFlash){items=await loadKan(s);mode='מבזקי כאן';}else if(s.feed)items=rss(await fetchText(s.feed));}catch(e){console.log(s.id+': '+e);}
  items=uniqueItems(items);
  // Reject obsolete financial RSS entries, and use Google News only for non-Kan sources.
@@ -106,15 +155,15 @@ if(sources.some(s=>s.id===target)){selected=target;try{fm.writeString(statePath,
 const source=sources.find(s=>s.id===selected);
 // Fast switching uses a recent cached feed; normal renders refresh the active source.
 let current;
-if(target&&target!=='refresh'&&cache[selected]&&Date.now()-cache[selected].updated<300000){current={...source,...cache[selected],stale:false};}
+if(target&&target!=='refresh'&&cache[selected]&&Date.now()-cache[selected].updated<300000){current={...source,...cache[selected],stale:source.shopping?!!cache[selected].stale:false};}
 else current=await load(source);
 try{fm.writeString(path,JSON.stringify(cache));}catch(e){}
 const df=new DateFormatter();df.locale='he_IL';df.dateFormat='HH:mm';
 const dateLabel=new DateFormatter();dateLabel.locale='he_IL';dateLabel.dateFormat='dd/MM HH:mm';
 const time=x=>x.time||(x.date?(new Date(x.date).toDateString()===new Date().toDateString()?df:dateLabel).string(new Date(x.date)):'');
 const runURL=id=>'scriptable:///run?scriptName='+encodeURIComponent(Script.name())+'&tab='+encodeURIComponent(id)+'&family='+encodeURIComponent(family);
-// Five general sources plus two financial sources. Two rows avoid tiny labels.
-// Use the free fourth slot in the lower tab row for refresh: no extra row.
+// Four news sources, two financial sources and one shopping tab.
+// Wide refresh button in the rightmost slot on Hebrew iOS.
 function drawRefresh(row,height,width,small){
  const button=row.addStack();button.layoutVertically();button.size=new Size(width,height);
  button.centerAlignContent();button.cornerRadius=7;button.backgroundColor=dyn('ECEEF3','282B32');
@@ -132,11 +181,13 @@ function drawRefresh(row,height,width,small){
 }
 function drawTabs(w,width,height,font,small=false){
  const groups=[sources.slice(0,4),sources.slice(4)];
- const labels={ynet:'Y',n12:'12',kan:'כאן',rotter:'רוטר',hayom:'היום',calcalist:'כלכליסט',themarker:'מרקר'};
+ const labels={ynet:'Y',n12:'12',kan:'כאן',rotter:'רוטר',calcalist:'כלכליסט',themarker:'מרקר',shopping:'צרכנות'};
  for(let i=0;i<groups.length;i++){
   const row=w.addStack();row.layoutHorizontally();row.centerAlignContent();row.spacing=3;
-  const refreshWidth=i===1?Math.min(Math.floor(width/4),height+4):0;
+  const refreshWidth=i===1?Math.floor((width-9)*(small?0.25:0.29)):0;
   const count=groups[i].length,tw=Math.floor((width-9-refreshWidth)/count);
+  // First child appears on the physical right in the user's mirrored Hebrew UI.
+  if(i===1)drawRefresh(row,height,refreshWidth,small);
   for(const s of [...groups[i]].reverse()){
    const t=row.addStack();t.layoutVertically();t.size=new Size(tw,height);t.centerAlignContent();t.cornerRadius=7;t.setPadding(1,1,1,1);
    const active=s.id===selected;t.backgroundColor=active?dyn(...s.color):dyn('ECEEF3','282B32');
@@ -145,7 +196,6 @@ function drawTabs(w,width,height,font,small=false){
    line.addSpacer();t.addSpacer();
    if(typeof t.setAction==='function')t.setAction(s.name,{id:s.id});else if(!small)t.url=runURL(s.id);
   }
-  if(i===1)drawRefresh(row,height,refreshWidth,small);
   if(i===0)w.addSpacer(4);
  }
 }
@@ -228,7 +278,7 @@ function renderCompact(f){
  for(let i=0;i<limit;i++){
   const item=items[i];const r=w.addStack();r.layoutHorizontally();r.centerAlignContent();r.spacing=0;r.backgroundColor=panel;r.cornerRadius=4;r.setPadding(large?5:1,3,large?5:1,3);
   if(item&&!small)r.url=item.url;
-  rtlHeadline(r,item?item.title:'—',width-6,dyn(...sourceForSelected().color),1,0,small?'':item?(time(item)||'—'):'—');
+  rtlHeadline(r,displayTitle(item),width-6,dyn(...sourceForSelected().color),1,0,small?'':item?(time(item)||'—'):'—');
   if(i<limit-1)w.addSpacer(2);
  }
  w.addSpacer();w.addSpacer(3);
@@ -261,7 +311,7 @@ function renderLarge(){
  for(let i=0;i<6;i++){
   const item=items[i],r=w.addStack();r.layoutHorizontally();r.centerAlignContent();r.spacing=0;r.size=new Size(0,rowHeight);r.backgroundColor=panel;r.cornerRadius=7;r.setPadding(1,6,1,5);
   if(item)r.url=item.url;
-  rtlHeadline(r,item?item.title:(i===0?'אין עדכונים זמינים':'—'),inner-6-5-2,accent,2,rowHeight-2,item?(time(item)||'—'):'—');
+  rtlHeadline(r,displayTitle(item,i===0?'אין עדכונים זמינים':'—'),inner-6-5-2,accent,2,rowHeight-2,item?(time(item)||'—'):'—');
   if(i<5)w.addSpacer(3);
  }
  // Any rounding remainder stays above the controls, not below them.
@@ -314,7 +364,8 @@ function renderPortrait(){
   if(item)r.url=item.url;
   // One full-width title, with the timestamp above it rather than beside it.
   const meta=r.addStack();meta.layoutHorizontally();meta.centerAlignContent();meta.size=new Size(m.width-4,12);
-  tx(meta,item?(time(item)||'שעה לא זמינה'):' ',10,muted,false,1,0.95).leftAlignText();meta.addSpacer();
+  const metaText=item?(item.channel?item.channel+' · '+(item.unavailable?'לא זמין':(time(item)||'שעה לא זמינה')+(item.cached?' · מטמון':'')):(time(item)||'שעה לא זמינה')):' ';
+  tx(meta,metaText,10,muted,false,1,0.95).leftAlignText();meta.addSpacer();
   rtlHeadline(r,spec.title,m.width-4,accent,spec.lines,spec.height-16);
   // Only use fixed gaps. No flexible spacer inside a headline's height budget.
   if(i<5){w.addSpacer(2);const line=w.addStack();line.size=new Size(m.width,1);line.backgroundColor=rule;w.addSpacer(2);}
