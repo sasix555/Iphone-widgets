@@ -1,0 +1,7 @@
+{
+  "news": {
+    "version": "2.5",
+    "path": "NewsWidget.js",
+    "launcher": "1.0"
+  }
+}
