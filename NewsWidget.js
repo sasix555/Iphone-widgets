@@ -1,6 +1,6 @@
-// News Widget 2.9 — Scriptable, iPhone home screen
+// News Widget 3.0 — Scriptable, iPhone home screen
 // Optional widget parameter: ynet / n12 / kan / rotter / hayom / calcalist / themarker (initial source)
-const NEWS_VERSION = '2.9';
+const NEWS_VERSION = '3.0';
 // One fixed font for every news headline, independent of source, length or widget family.
 const HEADLINE_FONT = 15;
 const HEADLINE_LINE_HEIGHT = Math.ceil(HEADLINE_FONT*1.27);
@@ -132,13 +132,18 @@ function drawTabs(w,width,height,font,small=false){
   row.addSpacer();if(i===0)w.addSpacer(4);
  }
 }
-// Balanced side columns keep the heading centered. Display the running version under the timestamp.
-function drawHeader(w,width,height,font,compact=false,small=false){
+// Title alone, centered at the top. Controls are grouped at the bottom.
+function drawTitle(w,width,height,font,small=false){
+ const h=w.addStack();h.layoutHorizontally();h.size=new Size(width,height);h.centerAlignContent();h.spacing=0;h.addSpacer();
+ const t=h.addText(small?'חדשות':'מרכז החדשות');t.font=Font.boldSystemFont(font);t.textColor=fg;t.lineLimit=1;t.minimumScaleFactor=0.75;t.centerAlignText();
+ h.addSpacer();
+}
+function drawFooter(w,width,height,compact=false,small=false){
  const h=w.addStack();h.layoutHorizontally();h.size=new Size(width,height);h.centerAlignContent();h.spacing=0;
- const side=small?25:compact?36:48,accent=dyn(...sourceForSelected().color);
+ const side=small?30:compact?36:48,accent=dyn(...sourceForSelected().color);
  const left=h.addStack();left.layoutHorizontally();left.size=new Size(side,height);left.centerAlignContent();left.addSpacer();
- if(!small){
-  const button=left.addStack();button.layoutVertically();button.size=new Size(compact?28:34,height);button.centerAlignContent();button.setPadding(0,0,0,0);button.spacing=0;
+ {
+  const button=left.addStack();button.layoutVertically();button.size=new Size(small?26:compact?28:34,height);button.centerAlignContent();button.setPadding(0,0,0,0);button.spacing=0;
   button.addSpacer();
   const line=button.addStack();line.layoutHorizontally();line.centerAlignContent();line.addSpacer();
   let drawn=false;
@@ -151,8 +156,7 @@ function drawHeader(w,width,height,font,compact=false,small=false){
   if(typeof button.setAction==='function')button.setAction('רענון חדשות',{id:'refresh'});else button.url=runURL('refresh');
  }
  left.addSpacer();
- const mid=h.addStack();mid.layoutHorizontally();mid.size=new Size(width-side*2,height);mid.centerAlignContent();mid.addSpacer();
- const title=mid.addText(small?'חדשות':'מרכז החדשות');title.font=Font.boldSystemFont(font);title.textColor=fg;title.lineLimit=1;title.minimumScaleFactor=0.75;title.centerAlignText();mid.addSpacer();
+ h.addSpacer();
  const right=h.addStack();right.layoutVertically();right.size=new Size(side,height);right.centerAlignContent();right.spacing=0;right.setPadding(0,0,0,0);right.addSpacer();
  function statusLine(value,size){const line=right.addStack();line.layoutHorizontally();line.size=new Size(side,0);line.centerAlignContent();line.spacing=0;line.addSpacer();const t=line.addText(value);t.font=Font.systemFont(size);t.textColor=muted;t.lineLimit=1;t.minimumScaleFactor=0.8;t.centerAlignText();line.addSpacer();}
  statusLine((current.stale?'! ':'')+(current.updated?df.string(new Date(current.updated)):'--:--'),compact?8:10);
@@ -213,19 +217,22 @@ function renderCompact(f){
  
  function text(p,str,size,color=fg,bold=false,lines=1){const t=p.addText(str);t.font=bold?Font.boldSystemFont(size):Font.systemFont(size);t.textColor=color;t.lineLimit=lines;t.minimumScaleFactor=0.75;t.rightAlignText();return t;}
  const full=largeMetrics().width, width=small?Math.floor((full-12)/2)-20:full-20;
- drawHeader(w,width,small?22:24,small?11:14,true,small);w.addSpacer(3);
- drawTabs(w,width,small?15:16,small?8:10,small);w.addSpacer(3);
+ const titleHeight=18,tabHeight=small?15:16,footerHeight=22;
+ drawTitle(w,width,titleHeight,small?11:14,small);w.addSpacer(3);
  const items=current.items.slice(0,6);
- const limit=small?3:4;
+ // Fixed 15pt text needs a full line; reserve the bottom control area first.
+ const estimatedHeight=Math.floor((full-12)/2);
+ const rowBudget=estimatedHeight-16-titleHeight-(2*tabHeight+4)-footerHeight-3-3-3-2;
+ const limit=Math.max(1,Math.min(small?3:4,Math.floor((rowBudget+2)/(HEADLINE_LINE_HEIGHT+6))));
  for(let i=0;i<limit;i++){
   const item=items[i];const r=w.addStack();r.layoutHorizontally();r.centerAlignContent();r.spacing=0;r.backgroundColor=panel;r.cornerRadius=4;r.setPadding(large?5:1,3,large?5:1,3);
   if(item&&!small)r.url=item.url;
   rtlHeadline(r,item?item.title:'—',width-6,dyn(...sourceForSelected().color),1,0,small?'':item?(time(item)||'—'):'—');
   if(i<limit-1)w.addSpacer(2);
  }
- w.addSpacer();const foot=w.addStack();foot.centerAlignContent();
- if(!small&&typeof foot.addRefreshButton==='function')foot.addRefreshButton('↻');
- foot.addSpacer();text(foot,(current.stale?'מטמון · ':'')+(current.mode==='Google News'?'G · ':'')+Math.min(items.length,limit)+'/6',8,muted);
+ w.addSpacer();w.addSpacer(3);
+ drawTabs(w,width,tabHeight,small?8:10,small);w.addSpacer(3);
+ drawFooter(w,width,footerHeight,true,small);
  return w;
 }
 // Large layout: six full-width rows and five full-height tap targets.
@@ -241,16 +248,15 @@ function renderLarge(){
  const w=new ListWidget();w.backgroundColor=bg;w.spacing=0;
  w.refreshAfterDate=new Date(Date.now()+300000);w.url=runURL(selected);
  const m=largeMetrics(), pad=8, inner=m.width-2*pad-2;
- const tabHeight=24, headerHeight=30;
- const rowHeight=Math.floor((m.height-2*pad-headerHeight-2*tabHeight-4-5-6-5*3-3)/6);
+ const tabHeight=24, titleHeight=24, footerHeight=26;
+ const rowHeight=Math.floor((m.height-2*pad-titleHeight-footerHeight-2*tabHeight-4-5-5-4-5*3-3)/6);
  w.setPadding(pad,pad,pad,pad);
  const accent=dyn(...sources.find(s=>s.id===selected).color);
  function txt(p,str,size,color=fg,bold=false,lines=1,scale=0.95){
   const t=p.addText(str);t.font=bold?Font.boldSystemFont(size):Font.systemFont(size);
   t.textColor=color;t.lineLimit=lines;t.minimumScaleFactor=scale;t.rightAlignText();return t;
  }
- drawHeader(w,inner,headerHeight,18);w.addSpacer(5);
- drawTabs(w,inner,tabHeight,12);w.addSpacer(6);
+ drawTitle(w,inner,titleHeight,18);w.addSpacer(5);
  const items=current.items.slice(0,6);
  for(let i=0;i<6;i++){
   const item=items[i],r=w.addStack();r.layoutHorizontally();r.centerAlignContent();r.spacing=0;r.size=new Size(0,rowHeight);r.backgroundColor=panel;r.cornerRadius=7;r.setPadding(1,6,1,5);
@@ -258,7 +264,10 @@ function renderLarge(){
   rtlHeadline(r,item?item.title:(i===0?'אין עדכונים זמינים':'—'),inner-6-5-2,accent,2,rowHeight-2,item?(time(item)||'—'):'—');
   if(i<5)w.addSpacer(3);
  }
- // The six rows consume the available height; no large flexible bottom spacer.
+ // Any rounding remainder stays above the controls, not below them.
+ w.addSpacer();w.addSpacer(5);
+ drawTabs(w,inner,tabHeight,12);w.addSpacer(4);
+ drawFooter(w,inner,footerHeight);
  return w;
 }
 // Portrait layout: conservative vertical budget, adaptive headline sizes and rows.
@@ -266,10 +275,10 @@ function renderLarge(){
 function portraitMetrics(){
  const d=Device.screenSize(), sw=Math.min(d.width,d.height), sh=Math.max(d.width,d.height);
  const outerW=Math.floor(sw*0.87), outerH=Math.floor(Math.min(sh*0.635,outerW*1.57));
- const top=22, bottom=17, side=15, head=30, tabs=64, gap1=8, gap2=10, gapRow=5;
+ const top=22, bottom=17, side=15, head=25, tabs=64, footer=26, gap1=5, gap2=6, gap3=4, gapRow=5;
  const width=outerW-2*side-4;
- const budget=outerH-top-bottom-head-tabs-gap1-gap2-5*gapRow-6;
- return {width,budget,top,bottom,side,head,tabs,gap1,gap2,gapRow};
+ const budget=outerH-top-bottom-head-tabs-footer-gap1-gap2-gap3-5*gapRow-6;
+ return {width,budget,top,bottom,side,head,tabs,footer,gap1,gap2,gap3,gapRow};
 }
 // Allocate extra whole text lines to the longest headlines where space permits.
  // Every row receives at least one line at the exact same font size.
@@ -298,8 +307,7 @@ function renderPortrait(){
   const t=p.addText(str);t.font=bold?Font.boldSystemFont(size):Font.systemFont(size);
   t.textColor=color;t.lineLimit=lines;t.minimumScaleFactor=scale;t.rightAlignText();return t;
  }
- drawHeader(w,m.width,m.head,20);w.addSpacer(m.gap1);
- drawTabs(w,m.width,(m.tabs-4)/2,14);w.addSpacer(m.gap2);
+ drawTitle(w,m.width,m.head,20);w.addSpacer(m.gap1);
  const items=current.items.slice(0,6), plan=planPortraitRows(items,m);
  for(let i=0;i<6;i++){
   const item=items[i], spec=plan[i];
@@ -312,8 +320,10 @@ function renderPortrait(){
   // Only use fixed gaps. No flexible spacer inside a headline's height budget.
   if(i<5){w.addSpacer(2);const line=w.addStack();line.size=new Size(m.width,1);line.backgroundColor=rule;w.addSpacer(2);}
  }
- // Absorb only the unallocated system-dependent margin at the bottom.
- w.addSpacer();
+ // Pin navigation and refresh/status to the bottom, within the safe padding.
+ w.addSpacer();w.addSpacer(m.gap2);
+ drawTabs(w,m.width,(m.tabs-4)/2,14);w.addSpacer(m.gap3);
+ drawFooter(w,m.width,m.footer);
  return w;
 }
 function sourceForSelected(){return sources.find(s=>s.id===selected);}
