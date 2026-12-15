@@ -1,6 +1,6 @@
-// News Widget 2.6 — Scriptable, iPhone home screen
+// News Widget 2.7 — Scriptable, iPhone home screen
 // Optional widget parameter: ynet / n12 / kan / rotter / hayom / calcalist / themarker (initial source)
-const NEWS_VERSION = '2.6';
+const NEWS_VERSION = '2.7';
 const sources = [
  {id:'ynet',name:'ynet',color:['B91C28','FF7474'],feed:'https://www.ynet.co.il/Integration/StoryRss1854.xml',home:'https://www.ynet.co.il/news/flash'},
  {id:'n12',name:'N12',color:['2256A4','8CB6FF'],domain:'mako.co.il/news',home:'https://www.mako.co.il/news-dailynews'},
@@ -168,20 +168,36 @@ function wrapRTL(str,size,width){
  if(line)lines.push(line);
  return lines.length?lines:['—'];
 }
-function rtlHeadline(parent,str,font,width,accent,maxLines=0,bold=false){
- const dotSize=5,gap=5,bodyWidth=Math.max(25,width-dotSize-gap);
- const all=wrapRTL(str,font,bodyWidth),lines=maxLines>0?all.slice(0,maxLines):all;
- if(lines.length<all.length)lines[lines.length-1]=lines[lines.length-1]+'…';
- const row=parent.addStack();row.layoutHorizontally();row.topAlignContent();row.spacing=0;row.size=new Size(width,0);
- const body=row.addStack();body.layoutVertically();body.size=new Size(bodyWidth,0);body.spacing=0;
- for(const strLine of lines){
-  const line=body.addStack();line.layoutHorizontally();line.size=new Size(bodyWidth,0);line.centerAlignContent();line.spacing=0;line.addSpacer();
-  const t=line.addText('\u200F'+strLine+'\u200F');t.font=bold?Font.boldSystemFont(font):Font.systemFont(font);t.textColor=fg;t.lineLimit=1;t.minimumScaleFactor=0.82;t.rightAlignText();
+// A single image per headline gives a physical right edge independent of the
+// system's mirrored Stack layout. Native text drawing retains Hebrew bidi shaping.
+function rtlHeadline(parent,str,font,width,accent,maxLines=0,bold=false,maxHeight=0,stampText=''){
+ const w=Math.max(35,Math.floor(width)),dotSize=5,gap=6;
+ const stampWidth=stampText?43:0, textX=stampWidth, bodyWidth=Math.max(20,w-dotSize-gap-textX-2);
+ let actualFont=font,all=wrapRTL(str,actualFont,bodyWidth);
+ const lineH=f=>Math.ceil(f*1.27);
+ const capacity=f=>Math.max(1,Math.min(maxLines||100,maxHeight?Math.floor((maxHeight-2)/lineH(f)):100));
+ while(all.length>capacity(actualFont)&&actualFont>Math.max(10,font-3)){
+  actualFont--;all=wrapRTL(str,actualFont,bodyWidth);
  }
- row.addSpacer(gap);
- const marker=row.addStack();marker.layoutVertically();marker.spacing=0;marker.size=new Size(dotSize,0);marker.addSpacer(Math.max(1,Math.round((font-dotSize)/2)));
- const dot=marker.addStack();dot.size=new Size(dotSize,dotSize);dot.cornerRadius=dotSize/2;dot.backgroundColor=accent;
- return row;
+ const lines=all.slice(0,capacity(actualFont));
+ if(lines.length<all.length)lines[lines.length-1]+='…';
+ const lh=lineH(actualFont),height=Math.max(1,lines.length*lh+2);
+ const ctx=new DrawContext();ctx.size=new Size(w,height);ctx.opaque=false;ctx.respectScreenScale=true;
+ const dark=Device.isUsingDarkAppearance();
+ ctx.setFont(bold?Font.boldSystemFont(actualFont):Font.systemFont(actualFont));
+ ctx.setTextColor(new Color(dark?'F5F6F8':'20242C'));ctx.setTextAlignedRight();
+ for(let i=0;i<lines.length;i++){
+  ctx.drawTextInRect('\u200F'+lines[i]+'\u200F',new Rect(textX,i*lh,bodyWidth,lh+2));
+ }
+ // Draw the marker at the physical right edge, alongside the first text line.
+ ctx.setFillColor(new Color(sourceForSelected().color[dark?1:0]));
+ ctx.fillEllipse(new Rect(w-dotSize-1,Math.round((lh-dotSize)/2),dotSize,dotSize));
+ if(stampText){
+  ctx.setFont(Font.systemFont(10));ctx.setTextColor(new Color(dark?'A8AFBC':'626977'));ctx.setTextAlignedLeft();
+  ctx.drawTextInRect(stampText,new Rect(0,Math.max(0,Math.floor((height-14)/2)),stampWidth-3,14));
+ }
+ const image=parent.addImage(ctx.getImage());image.imageSize=new Size(w,height);
+ return image;
 }
 function renderCompact(f){
  const small=f==='small', large=f==='large';
@@ -196,9 +212,7 @@ function renderCompact(f){
  for(let i=0;i<limit;i++){
   const item=items[i];const r=w.addStack();r.layoutHorizontally();r.centerAlignContent();r.spacing=0;r.backgroundColor=panel;r.cornerRadius=4;r.setPadding(large?5:1,3,large?5:1,3);
   if(item&&!small)r.url=item.url;
-  const stampWidth=small?0:38;
-  if(!small){const stamp=r.addStack();stamp.layoutHorizontally();stamp.size=new Size(stampWidth,0);text(stamp,item?(time(item)||'—'):'—',large?10:8,muted);stamp.addSpacer();r.addSpacer(4);}
-  rtlHeadline(r,item?item.title:'—',large?13:small?9:10,width-6-stampWidth-(small?0:4),dyn(...sourceForSelected().color),large?2:1);
+  rtlHeadline(r,item?item.title:'—',large?13:small?9:10,width-6,dyn(...sourceForSelected().color),large?2:1,false,0,small?'':item?(time(item)||'—'):'—');
   if(i<limit-1)w.addSpacer(2);
  }
  w.addSpacer();const foot=w.addStack();foot.centerAlignContent();
@@ -234,9 +248,7 @@ function renderLarge(){
  for(let i=0;i<6;i++){
   const item=items[i],r=w.addStack();r.layoutHorizontally();r.centerAlignContent();r.spacing=0;r.size=new Size(0,rowHeight);r.backgroundColor=panel;r.cornerRadius=7;r.setPadding(1,6,1,5);
   if(item)r.url=item.url;
-  const stamp=r.addStack();stamp.layoutVertically();stamp.size=new Size(40,0);stamp.centerAlignContent();txt(stamp,item?(time(item)||'—'):'—',12,muted,true).centerAlignText();
-  r.addSpacer(5);
-  rtlHeadline(r,item?item.title:(i===0?'אין עדכונים זמינים':'—'),headlineSize,inner-6-5-40-5-2,accent,2,true);
+  rtlHeadline(r,item?item.title:(i===0?'אין עדכונים זמינים':'—'),headlineSize,inner-6-5-2,accent,2,true,rowHeight-2,item?(time(item)||'—'):'—');
   if(i<5)w.addSpacer(3);
  }
  // The six rows consume the available height; no large flexible bottom spacer.
@@ -267,7 +279,7 @@ function estimateLines(str,size,width){
 }
 function planPortraitRows(items,m){
  const labels=Array.from({length:6},(_,i)=>items[i]?items[i].title:i===0?'אין עדכונים בעברית':'—');
- const fonts=labels.map(()=>17), contentWidth=m.width-4-10;
+ const fonts=labels.map(()=>17), contentWidth=m.width-4-5-6-2;
  const need=(t,f)=>Math.max(43,Math.ceil(wrapRTL(t,f,contentWidth).length*f*1.30+19));
  let heights=labels.map((t,i)=>need(t,fonts[i]));
  // Shrink the most demanding title first, not every headline indiscriminately.
@@ -302,7 +314,7 @@ function renderPortrait(){
   // One full-width title, with the timestamp above it rather than beside it.
   const meta=r.addStack();meta.layoutHorizontally();meta.centerAlignContent();meta.size=new Size(m.width-4,12);
   tx(meta,item?(time(item)||'שעה לא זמינה'):' ',10,muted,false,1,0.95).leftAlignText();meta.addSpacer();
-  rtlHeadline(r,spec.title,spec.font,m.width-4,accent);
+  rtlHeadline(r,spec.title,spec.font,m.width-4,accent,0,false,spec.height-16);
   // Only use fixed gaps. No flexible spacer inside a headline's height budget.
   if(i<5){w.addSpacer(2);const line=w.addStack();line.size=new Size(m.width,1);line.backgroundColor=rule;w.addSpacer(2);}
  }
