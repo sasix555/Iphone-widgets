@@ -3,5 +3,12 @@
     "version": "3.2",
     "path": "NewsWidget.js",
     "launcher": "1.0"
+  },
+  "bus862": {
+    "version": "1.0",
+    "path": "Bus862.js",
+    "launcher": "Bus862-Launcher.js",
+    "stopCode": 20801,
+    "line": 862
   }
 }
