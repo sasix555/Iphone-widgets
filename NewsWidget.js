@@ -1,6 +1,6 @@
-// News Widget 2.7 — Scriptable, iPhone home screen
+// News Widget 2.8 — Scriptable, iPhone home screen
 // Optional widget parameter: ynet / n12 / kan / rotter / hayom / calcalist / themarker (initial source)
-const NEWS_VERSION = '2.7';
+const NEWS_VERSION = '2.8';
 const sources = [
  {id:'ynet',name:'ynet',color:['B91C28','FF7474'],feed:'https://www.ynet.co.il/Integration/StoryRss1854.xml',home:'https://www.ynet.co.il/news/flash'},
  {id:'n12',name:'N12',color:['2256A4','8CB6FF'],domain:'mako.co.il/news',home:'https://www.mako.co.il/news-dailynews'},
@@ -129,7 +129,7 @@ function drawTabs(w,width,height,font,small=false){
   row.addSpacer();if(i===0)w.addSpacer(4);
  }
 }
-// Balanced side columns keep the heading centered. No version or item count in header.
+// Balanced side columns keep the heading centered. Display the running version under the timestamp.
 function drawHeader(w,width,height,font,compact=false,small=false){
  const h=w.addStack();h.layoutHorizontally();h.size=new Size(width,height);h.centerAlignContent();h.spacing=0;
  const side=small?25:compact?36:48,accent=dyn(...sourceForSelected().color);
@@ -150,8 +150,11 @@ function drawHeader(w,width,height,font,compact=false,small=false){
  left.addSpacer();
  const mid=h.addStack();mid.layoutHorizontally();mid.size=new Size(width-side*2,height);mid.centerAlignContent();mid.addSpacer();
  const title=mid.addText(small?'חדשות':'מרכז החדשות');title.font=Font.boldSystemFont(font);title.textColor=fg;title.lineLimit=1;title.minimumScaleFactor=0.75;title.centerAlignText();mid.addSpacer();
- const right=h.addStack();right.layoutHorizontally();right.size=new Size(side,height);right.centerAlignContent();right.addSpacer();
- const stamp=right.addText((current.stale?'! ':'')+(current.updated?df.string(new Date(current.updated)):'--:--'));stamp.font=Font.systemFont(compact?8:10);stamp.textColor=muted;stamp.lineLimit=1;stamp.minimumScaleFactor=0.8;right.addSpacer();
+ const right=h.addStack();right.layoutVertically();right.size=new Size(side,height);right.centerAlignContent();right.spacing=0;right.setPadding(0,0,0,0);right.addSpacer();
+ function statusLine(value,size){const line=right.addStack();line.layoutHorizontally();line.size=new Size(side,0);line.centerAlignContent();line.spacing=0;line.addSpacer();const t=line.addText(value);t.font=Font.systemFont(size);t.textColor=muted;t.lineLimit=1;t.minimumScaleFactor=0.8;t.centerAlignText();line.addSpacer();}
+ statusLine((current.stale?'! ':'')+(current.updated?df.string(new Date(current.updated)):'--:--'),compact?8:10);
+ statusLine('\u200Ev'+NEWS_VERSION+'\u200E',compact?7:9);
+ right.addSpacer();
 }
 // Native stack text alignment alone does not align wrapped lines. Each line gets
 // a flexible spacer on its left; directional marks preserve mixed Hebrew/Latin.
@@ -205,7 +208,7 @@ function renderCompact(f){
  
  function text(p,str,size,color=fg,bold=false,lines=1){const t=p.addText(str);t.font=bold?Font.boldSystemFont(size):Font.systemFont(size);t.textColor=color;t.lineLimit=lines;t.minimumScaleFactor=0.75;t.rightAlignText();return t;}
  const full=largeMetrics().width, width=small?Math.floor((full-12)/2)-20:full-20;
- drawHeader(w,width,small?15:19,small?11:14,true,small);w.addSpacer(3);
+ drawHeader(w,width,small?22:24,small?11:14,true,small);w.addSpacer(3);
  drawTabs(w,width,small?15:16,small?8:10,small);w.addSpacer(3);
  const items=current.items.slice(0,6);
  const limit=small?3:4;
@@ -233,7 +236,7 @@ function renderLarge(){
  const w=new ListWidget();w.backgroundColor=bg;w.spacing=0;
  w.refreshAfterDate=new Date(Date.now()+300000);w.url=runURL(selected);
  const m=largeMetrics(), pad=8, inner=m.width-2*pad-2;
- const tabHeight=24, headerHeight=24;
+ const tabHeight=24, headerHeight=30;
  const rowHeight=Math.floor((m.height-2*pad-headerHeight-2*tabHeight-4-5-6-5*3-3)/6);
  const headlineSize=m.height<340?15:17;
  w.setPadding(pad,pad,pad,pad);
