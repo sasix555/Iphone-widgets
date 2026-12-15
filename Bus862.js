@@ -1,47 +1,43 @@
-// Bus 862 Widget 1.1 — Scriptable
-const VERSION='1.1', STOP='20801', LINE='862';
-const ENDPOINT='https://bus.gov.il/WebApi/api/passengerinfo/GetRealtimeBusLineListByBustop/'+STOP+'/he/false';
-const STRIDE='https://open-bus-stride-api.hasadna.org.il/gtfs_ride_stops/list';
-function parseArrivals(rows,now){
- if(typeof rows==='string')rows=JSON.parse(rows);
- if(!Array.isArray(rows))throw Error('Live format');
- const times=[];
- for(const r of rows){
-  if(String(r.Shilut??r.shilut??'').trim()!==LINE)continue;
-  const list=Array.isArray(r.MinutesToArrivalList)&&r.MinutesToArrivalList.length?r.MinutesToArrivalList:[r.MinutesToArrival];
-  for(const raw of list){
-   if(raw==null||typeof raw==='boolean'||String(raw).trim()==='')continue;
-   const m=Number(raw);if(Number.isFinite(m)&&m>=0&&m<=180)times.push(now+m*60000);
+// Bus 862 Widget 1.2 — Scriptable
+const VERSION='1.2', STOP='20801', LINE='862';
+const ENDPOINT='https://curlbus.app/'+STOP;
+const MAX_REPORT_AGE=180000;
+function parseTime(value){
+ if(typeof value!=='string'||!value.trim()||value==='None')return NaN;
+ // SIRI offsets are explicit; reject ambiguous local timestamps rather than infer.
+ if(!/(Z|[+-]\d{2}:?\d{2})$/i.test(value.trim()))return NaN;
+ return Date.parse(value.trim());
+}
+function parseLive(payload,now){
+ if(!payload||typeof payload!=='object'||Array.isArray(payload)||payload.errors?.length||!payload.visits||typeof payload.visits!=='object')throw Error('Invalid SIRI response');
+ if(payload.stop_info?.code!=null&&String(payload.stop_info.code)!==STOP)throw Error('Wrong stop');
+ const found=new Map();
+ for(const group of Object.values(payload.visits)){
+  if(!Array.isArray(group))throw Error('Unexpected visits');
+  for(const v of group){
+   if(String(v.line_name??'').trim()!==LINE)continue;
+   if(/cancel|noReport/i.test(String(v.status??'')))continue;
+   const eta=parseTime(v.eta),seen=parseTime(v.timestamp);
+   const lat=v.location?.lat,lon=v.location?.lon;
+   // Require a recent report for a tracked vehicle, not a planned departure.
+   if(!v.vehicle_ref||lat==null||lon==null||lat===''||lon===''||!Number.isFinite(Number(lat))||!Number.isFinite(Number(lon))||Number(lat)<29||Number(lat)>34||Number(lon)<34||Number(lon)>37)continue;
+   if(!Number.isFinite(eta)||!Number.isFinite(seen)||seen<now-MAX_REPORT_AGE||seen>now+30000||eta<now-30000||eta>now+90*60000)continue;
+   const key=String(v.vehicle_ref);
+   const previous=found.get(key);
+   if(!previous||seen>previous.seen||(seen===previous.seen&&eta<previous.eta))found.set(key,{eta,seen});
   }
  }
- return [...new Set(times)].sort((a,b)=>a-b);
-}
-function parseSchedule(rows,now){
- if(!Array.isArray(rows))throw Error('Schedule format');
- return [...new Set(rows.filter(r=>String(r.gtfs_route__route_short_name??'').trim()===LINE).map(r=>Date.parse(r.arrival_time)).filter(t=>Number.isFinite(t)&&t>=now&&t<=now+120*60000))].sort((a,b)=>a-b);
-}
-async function json(url,headers={}){
- const r=new Request(url);r.timeoutInterval=7;
- r.headers={'Accept':'application/json','Cache-Control':'no-cache','Accept-Language':'he-IL,he;q=0.9',...headers};
- const data=await r.loadJSON();if(r.response.statusCode!==200)throw Error('HTTP '+r.response.statusCode);
- return data;
-}
-async function live(){
- const rows=await json(ENDPOINT,{'Referer':'https://bus.gov.il/','User-Agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'});
- const checked=Date.now();return {times:parseArrivals(rows,checked),checked,source:'live'};
-}
-async function schedule(){
- const now=Date.now(),end=now+120*60000;
- const a=new Date(now),b=new Date(end);
- const day=new Date(now-86400000).toISOString().slice(0,10),last=new Date(end+86400000).toISOString().slice(0,10);
- const q='?limit=500&gtfs_stop__code='+STOP+'&gtfs_stop__date_from='+day+'&gtfs_stop__date_to='+last+'&arrival_time_from='+encodeURIComponent(a.toISOString().replace(/\.\d+Z$/,'Z'))+'&arrival_time_to='+encodeURIComponent(b.toISOString().replace(/\.\d+Z$/,'Z'))+'&order_by='+encodeURIComponent('arrival_time asc');
- const rows=await json(STRIDE+q);return {times:parseSchedule(rows,Date.now()),checked:Date.now(),source:'schedule'};
+ const arrivals=[...found.values()].sort((a,b)=>a.eta-b.eta);
+ return {times:arrivals.map(a=>a.eta),report:arrivals[0]?.seen??null,checked:now,source:'live'};
 }
 async function getData(){
- const errors=[];
- try{const d=await live();if(d.times.length)return d;}catch(e){errors.push('MOT: '+String(e));}
- try{return await schedule();}catch(e){errors.push('GTFS: '+String(e));}
- return {times:[],checked:Date.now(),source:'error',error:errors.join(' | ')};
+ try{
+  const req=new Request(ENDPOINT);req.timeoutInterval=9;
+  req.headers={'Accept':'application/json','Cache-Control':'no-cache','User-Agent':'Bus862Scriptable/1.2'};
+  const payload=await req.loadJSON();
+  if(req.response.statusCode!==200)throw Error('HTTP '+req.response.statusCode);
+  return parseLive(payload,Date.now());
+ }catch(e){return {times:[],checked:Date.now(),source:'error',error:String(e)};}
 }
 const dyn=(a,b)=>Color.dynamic(new Color(a),new Color(b));
 const fg=dyn('172B34','F3F7FA'),muted=dyn('65747D','A9BAC3'),bg=dyn('EDF4F6','15242C');
@@ -63,16 +59,16 @@ function render(data){
  if(data.source==='error'){
   line('אין חיבור לנתונים',13,fg,true);line('לחץ לרענון',10,muted);
  }else if(!times.length){
-  line('—',27,muted,true);line('אין נסיעה ב־120 דק׳',10,muted);
+  line('—',27,muted,true);line('אין תחזית חיה זמינה',10,muted);
  }else{
-  const m=minutes(times[0],now),accent=data.source==='schedule'?dyn('996515','FFD07C'):m<=3?dyn('B35B19','FFC078'):dyn('08796B','72E1C7');
+  const m=minutes(times[0],now),accent=m<=3?dyn('B35B19','FFC078'):dyn('08796B','72E1C7');
   line(m===0?'עכשיו':String(m),m===0?24:34,accent,true);
-  line(data.source==='schedule'?'דק׳ לפי לוח זמנים':'דקות עד ההגעה',10,fg);
+  line('דקות להגעה · זמן אמת',10,fg);
   if(times.length>1)line('אחריו: '+minutes(times[1],now)+' דק׳',9,muted);
  }
  box.addSpacer();
- line((data.source==='error'?'ניסיון ':'עודכן ')+format.string(new Date(data.checked))+' · v'+VERSION,9,muted);
- if(typeof box.setAction==='function'){try{box.setAction('רענון זמני הגעה',{id:'refresh'});}catch(e){}}
+ line((data.source==='error'?'ניסיון ':data.report?'דיווח ':'נבדק ')+format.string(new Date(data.report||data.checked))+' · v'+VERSION,9,muted);
+ // For small widgets keep the full-surface URL active. Native refresh is separate.
  if(typeof w.addRefreshButton==='function'){try{w.addRefreshButton('↻ רענון');}catch(e){line('↻ רענון',10,muted);}}
  else line('↻ רענון',10,muted);
  return w;
