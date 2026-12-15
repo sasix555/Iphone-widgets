@@ -1,6 +1,9 @@
-// News Widget 2.8 — Scriptable, iPhone home screen
+// News Widget 2.9 — Scriptable, iPhone home screen
 // Optional widget parameter: ynet / n12 / kan / rotter / hayom / calcalist / themarker (initial source)
-const NEWS_VERSION = '2.8';
+const NEWS_VERSION = '2.9';
+// One fixed font for every news headline, independent of source, length or widget family.
+const HEADLINE_FONT = 15;
+const HEADLINE_LINE_HEIGHT = Math.ceil(HEADLINE_FONT*1.27);
 const sources = [
  {id:'ynet',name:'ynet',color:['B91C28','FF7474'],feed:'https://www.ynet.co.il/Integration/StoryRss1854.xml',home:'https://www.ynet.co.il/news/flash'},
  {id:'n12',name:'N12',color:['2256A4','8CB6FF'],domain:'mako.co.il/news',home:'https://www.mako.co.il/news-dailynews'},
@@ -173,21 +176,23 @@ function wrapRTL(str,size,width){
 }
 // A single image per headline gives a physical right edge independent of the
 // system's mirrored Stack layout. Native text drawing retains Hebrew bidi shaping.
-function rtlHeadline(parent,str,font,width,accent,maxLines=0,bold=false,maxHeight=0,stampText=''){
+function rtlHeadline(parent,str,width,accent,maxLines=0,maxHeight=0,stampText=''){
  const w=Math.max(35,Math.floor(width)),dotSize=5,gap=6;
  const stampWidth=stampText?43:0, textX=stampWidth, bodyWidth=Math.max(20,w-dotSize-gap-textX-2);
- let actualFont=font,all=wrapRTL(str,actualFont,bodyWidth);
- const lineH=f=>Math.ceil(f*1.27);
- const capacity=f=>Math.max(1,Math.min(maxLines||100,maxHeight?Math.floor((maxHeight-2)/lineH(f)):100));
- while(all.length>capacity(actualFont)&&actualFont>Math.max(10,font-3)){
-  actualFont--;all=wrapRTL(str,actualFont,bodyWidth);
+ const all=wrapRTL(str,HEADLINE_FONT,bodyWidth);
+ const lh=HEADLINE_LINE_HEIGHT;
+ const capacity=Math.max(1,Math.min(maxLines||100,maxHeight?Math.floor((maxHeight-2)/lh):100));
+ const lines=all.slice(0,capacity);
+ // Reserve room for the ellipsis rather than changing font size.
+ if(lines.length<all.length){
+  let last=lines[lines.length-1];
+  while(last.length>1 && wrapRTL(last+'…',HEADLINE_FONT,bodyWidth).length>1)last=Array.from(last).slice(0,-1).join('').trimEnd();
+  lines[lines.length-1]=last+'…';
  }
- const lines=all.slice(0,capacity(actualFont));
- if(lines.length<all.length)lines[lines.length-1]+='…';
- const lh=lineH(actualFont),height=Math.max(1,lines.length*lh+2);
+ const height=lines.length*lh+2;
  const ctx=new DrawContext();ctx.size=new Size(w,height);ctx.opaque=false;ctx.respectScreenScale=true;
  const dark=Device.isUsingDarkAppearance();
- ctx.setFont(bold?Font.boldSystemFont(actualFont):Font.systemFont(actualFont));
+ ctx.setFont(Font.systemFont(HEADLINE_FONT));
  ctx.setTextColor(new Color(dark?'F5F6F8':'20242C'));ctx.setTextAlignedRight();
  for(let i=0;i<lines.length;i++){
   ctx.drawTextInRect('\u200F'+lines[i]+'\u200F',new Rect(textX,i*lh,bodyWidth,lh+2));
@@ -215,12 +220,12 @@ function renderCompact(f){
  for(let i=0;i<limit;i++){
   const item=items[i];const r=w.addStack();r.layoutHorizontally();r.centerAlignContent();r.spacing=0;r.backgroundColor=panel;r.cornerRadius=4;r.setPadding(large?5:1,3,large?5:1,3);
   if(item&&!small)r.url=item.url;
-  rtlHeadline(r,item?item.title:'—',large?13:small?9:10,width-6,dyn(...sourceForSelected().color),large?2:1,false,0,small?'':item?(time(item)||'—'):'—');
+  rtlHeadline(r,item?item.title:'—',width-6,dyn(...sourceForSelected().color),1,0,small?'':item?(time(item)||'—'):'—');
   if(i<limit-1)w.addSpacer(2);
  }
  w.addSpacer();const foot=w.addStack();foot.centerAlignContent();
  if(!small&&typeof foot.addRefreshButton==='function')foot.addRefreshButton('↻');
- foot.addSpacer();text(foot,(current.stale?'מטמון · ':'')+(current.mode==='Google News'?'G · ':'')+Math.min(items.length,limit)+'/6 · v'+NEWS_VERSION,8,muted);
+ foot.addSpacer();text(foot,(current.stale?'מטמון · ':'')+(current.mode==='Google News'?'G · ':'')+Math.min(items.length,limit)+'/6',8,muted);
  return w;
 }
 // Large layout: six full-width rows and five full-height tap targets.
@@ -238,7 +243,6 @@ function renderLarge(){
  const m=largeMetrics(), pad=8, inner=m.width-2*pad-2;
  const tabHeight=24, headerHeight=30;
  const rowHeight=Math.floor((m.height-2*pad-headerHeight-2*tabHeight-4-5-6-5*3-3)/6);
- const headlineSize=m.height<340?15:17;
  w.setPadding(pad,pad,pad,pad);
  const accent=dyn(...sources.find(s=>s.id===selected).color);
  function txt(p,str,size,color=fg,bold=false,lines=1,scale=0.95){
@@ -251,7 +255,7 @@ function renderLarge(){
  for(let i=0;i<6;i++){
   const item=items[i],r=w.addStack();r.layoutHorizontally();r.centerAlignContent();r.spacing=0;r.size=new Size(0,rowHeight);r.backgroundColor=panel;r.cornerRadius=7;r.setPadding(1,6,1,5);
   if(item)r.url=item.url;
-  rtlHeadline(r,item?item.title:(i===0?'אין עדכונים זמינים':'—'),headlineSize,inner-6-5-2,accent,2,true,rowHeight-2,item?(time(item)||'—'):'—');
+  rtlHeadline(r,item?item.title:(i===0?'אין עדכונים זמינים':'—'),inner-6-5-2,accent,2,rowHeight-2,item?(time(item)||'—'):'—');
   if(i<5)w.addSpacer(3);
  }
  // The six rows consume the available height; no large flexible bottom spacer.
@@ -267,36 +271,23 @@ function portraitMetrics(){
  const budget=outerH-top-bottom-head-tabs-gap1-gap2-5*gapRow-6;
  return {width,budget,top,bottom,side,head,tabs,gap1,gap2,gapRow};
 }
-// Approximate line wraps in points, respecting words. Native text is still allowed
-// to wrap freely, and original titles are never sliced or shortened.
-function estimateLines(str,size,width){
- const measure=s=>Array.from(s).reduce((n,c)=>n+(/\s/.test(c)?0.30:/[\u05D0-\u05EA]/.test(c)?0.60:/[MW@%]/.test(c)?0.86:/[ilI.,'!:]/.test(c)?0.32:0.57),0)*size;
- let lines=1, used=0;const space=size*0.30, limit=width*0.94;
- for(const word of String(str).trim().split(/\s+/)){
-  const ww=measure(word);
-  if(used&&used+space+ww>limit){lines++;used=0;}
-  if(ww>limit){const extra=Math.floor(ww/limit);lines+=extra;used=ww-extra*limit;}
-  else used+=(used?space:0)+ww;
- }
- return lines;
-}
+// Allocate extra whole text lines to the longest headlines where space permits.
+ // Every row receives at least one line at the exact same font size.
 function planPortraitRows(items,m){
  const labels=Array.from({length:6},(_,i)=>items[i]?items[i].title:i===0?'אין עדכונים בעברית':'—');
- const fonts=labels.map(()=>17), contentWidth=m.width-4-5-6-2;
- const need=(t,f)=>Math.max(43,Math.ceil(wrapRTL(t,f,contentWidth).length*f*1.30+19));
- let heights=labels.map((t,i)=>need(t,fonts[i]));
- // Shrink the most demanding title first, not every headline indiscriminately.
- while(heights.reduce((a,b)=>a+b,0)>m.budget){
-  const candidates=fonts.map((f,i)=>({i,h:heights[i],f})).filter(x=>x.f>13).sort((a,b)=>b.h-a.h||b.f-a.f);
+ const contentWidth=m.width-4-5-6-2, lh=HEADLINE_LINE_HEIGHT, overhead=18;
+ const desired=labels.map(t=>wrapRTL(t,HEADLINE_FONT,contentWidth).length);
+ const allocated=labels.map(()=>1);
+ let remaining=m.budget-6*(overhead+lh);
+ while(remaining>=lh){
+  const candidates=allocated.map((n,i)=>({i,n,left:desired[i]-n})).filter(x=>x.left>0).sort((a,b)=>a.n-b.n||b.left-a.left||a.i-b.i);
   if(!candidates.length)break;
-  const i=candidates[0].i;fonts[i]--;heights[i]=need(labels[i],fonts[i]);
+  allocated[candidates[0].i]++;remaining-=lh;
  }
- const sum=heights.reduce((a,b)=>a+b,0);
- if(sum>m.budget){heights=heights.map(h=>Math.floor(h*m.budget/sum));}
- else {const extra=Math.floor((m.budget-sum)/6);heights=heights.map(h=>h+extra);}
- let remainder=m.budget-heights.reduce((a,b)=>a+b,0);
- for(let i=0;remainder>0;i=(i+1)%6,remainder--)heights[i]++;
- return labels.map((title,i)=>({title,font:fonts[i],height:heights[i]}));
+ const heights=allocated.map(n=>overhead+n*lh);
+ // Use the remaining height as whitespace; never scale down the news font.
+ if(remaining>0){const extra=Math.floor(remaining/6);for(let i=0;i<6;i++)heights[i]+=extra+(i<remaining%6?1:0);}
+ return labels.map((title,i)=>({title,height:heights[i],lines:allocated[i]}));
 }
 function renderPortrait(){
  const w=new ListWidget();w.backgroundColor=dyn('FAFAFC','17191F');w.spacing=0;
@@ -317,7 +308,7 @@ function renderPortrait(){
   // One full-width title, with the timestamp above it rather than beside it.
   const meta=r.addStack();meta.layoutHorizontally();meta.centerAlignContent();meta.size=new Size(m.width-4,12);
   tx(meta,item?(time(item)||'שעה לא זמינה'):' ',10,muted,false,1,0.95).leftAlignText();meta.addSpacer();
-  rtlHeadline(r,spec.title,spec.font,m.width-4,accent,0,false,spec.height-16);
+  rtlHeadline(r,spec.title,m.width-4,accent,spec.lines,spec.height-16);
   // Only use fixed gaps. No flexible spacer inside a headline's height budget.
   if(i<5){w.addSpacer(2);const line=w.addStack();line.size=new Size(m.width,1);line.backgroundColor=rule;w.addSpacer(2);}
  }
