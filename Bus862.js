@@ -1,5 +1,5 @@
-// Bus 862 Widget 1.3 — Scriptable
-const VERSION='1.3', STOP='20801', LINE='862';
+// Bus 862 Widget 1.4 — Scriptable
+const VERSION='1.4', STOP='20801', LINE='862';
 const ENDPOINT='https://curlbus.app/'+STOP;
 const MAX_REPORT_AGE=300000;
 function parseTime(value){
@@ -45,15 +45,67 @@ function parseLive(payload,now){
  const arrivals=[...found.values()].sort((a,b)=>a.eta-b.eta);
  return {times:arrivals.map(a=>a.eta),report:arrivals[0]?.seen??null,checked:now,source:'live',diag};
 }
+// Current official route planner API; only isRealTime forecasts are accepted.
+const MOT='https://api.bus.gov.il/prod/mot-scheduler-prod/api/he/';
+const UA='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+async function requestJSON(url,headers={}){
+ const req=new Request(url);req.timeoutInterval=6;
+ req.headers={'Accept':'application/json','Cache-Control':'no-cache','User-Agent':UA,...headers};
+ const raw=await req.loadString();
+ if(req.response.statusCode!==200)throw Error('HTTP '+req.response.statusCode);
+ try{return JSON.parse(raw);}catch(e){throw Error('Not JSON');}
+}
+function israelDay(now){
+ const f=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Jerusalem',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+ const p=Object.fromEntries(f.formatToParts(new Date(now)).map(x=>[x.type,x.value]));
+ return p.year+'-'+p.month+'-'+p.day+'T'+p.hour+':'+p.minute+':'+p.second;
+}
+async function mot(path,params){
+ const q=Object.entries(params).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&');
+ const r=await requestJSON(MOT+path+'?'+q,{'Referer':'https://route.bus.gov.il/','Origin':'https://route.bus.gov.il'});
+ if(!r||typeof r!=='object'||r.success===false||!Object.prototype.hasOwnProperty.call(r,'data'))throw Error('MOT format');
+ return r.data;
+}
+function motRoutes(data){
+ if(!data||!Array.isArray(data.routesInStop))throw Error('Routes format');
+ return [...new Set(data.routesInStop.filter(r=>String(r.routeName??'').trim()===LINE&&r.routeDesc).map(r=>String(r.routeDesc)))];
+}
+function motTimes(data,now){
+ if(!data||typeof data!=='object'||!data[STOP]||!Array.isArray(data[STOP].stopTimes))throw Error('Times format');
+ const times=[];
+ for(const r of data[STOP].stopTimes){
+  if(!(r.isRealTime===true||r.isRealTime===1||r.isRealTime==='true'))continue;
+  if(r.minutesToArrival==null||String(r.minutesToArrival).trim()===''||typeof r.minutesToArrival==='boolean')continue;
+  const m=Number(r.minutesToArrival);
+  if(Number.isFinite(m)&&m>=0&&m<=90)times.push(now+m*60000);
+ }
+ return [...new Set(times)].sort((a,b)=>a-b);
+}
+async function getMOT(){
+ const routeData=await mot('Stops/RefreshStopTimesAtStop',{stopCode:STOP,day:israelDay(Date.now())});
+ const routes=motRoutes(routeData);
+ if(!routes.length)return {times:[],checked:Date.now(),source:'live',provider:'MOT',diag:{line:0,old:0}};
+ const all=await Promise.all(routes.map(async routeDesc=>{
+  try{const d=await mot('Calendar/GetRouteCalendarAtStopsByStopCodes',{stopCodes:STOP,routeDesc});return {times:motTimes(d,Date.now())};}
+  catch(e){return {error:String(e)};}
+ }));
+ const good=all.filter(x=>!x.error);
+ if(!good.length)throw Error(all[0].error);
+ const times=[...new Set(good.flatMap(x=>x.times))].sort((a,b)=>a-b);
+ if(!times.length&&good.length!==all.length)throw Error('Partial MOT response');
+ return {times,checked:Date.now(),source:'live',provider:'MOT',diag:{line:times.length,old:0}};
+}
+async function getCurl(){
+ const d=parseLive(await requestJSON(ENDPOINT),Date.now());return {...d,provider:'SIRI'};
+}
 async function getData(){
- try{
-  const req=new Request(ENDPOINT);req.timeoutInterval=10;
-  req.headers={'Accept':'application/json','Cache-Control':'no-cache','User-Agent':'Bus862Scriptable/1.3'};
-  const raw=await req.loadString();
-  if(req.response.statusCode!==200)throw Error('HTTP '+req.response.statusCode);
-  let payload;try{payload=JSON.parse(raw);}catch(e){throw Error('Not JSON');}
-  return parseLive(payload,Date.now());
- }catch(e){const error=String(e);return {times:[],checked:Date.now(),source:'error',error};}
+ // Query both providers concurrently; prefer a successful current forecast.
+ const wrap=async(fn,name)=>{try{return await fn();}catch(e){return {error:String(e),provider:name};}};
+ const all=await Promise.all([wrap(getMOT,'MOT'),wrap(getCurl,'SIRI')]);
+ const good=all.filter(x=>!x.error),active=good.find(x=>x.times.length);
+ if(active)return active;
+ if(good.length)return {...good[0],otherError:all.find(x=>x.error)?.error};
+ return {times:[],checked:Date.now(),source:'error',error:all.map(x=>x.provider+': '+x.error).join(' | ')};
 }
 const dyn=(a,b)=>Color.dynamic(new Color(a),new Color(b));
 const fg=dyn('172B34','F3F7FA'),muted=dyn('65747D','A9BAC3'),bg=dyn('EDF4F6','15242C');
@@ -76,10 +128,10 @@ function render(data){
  const now=Date.now(),times=data.times.filter(t=>t>=now-60000);
  if(data.source==='error'){
   line('שגיאת נתונים',13,fg,true);
-  const reason=(data.error||'').match(/HTTP \d+|Not JSON|SIRI format|Wrong stop/);line(reason?reason[0]:'חיבור לשרת נכשל',10,muted);
+  const reasons=(data.error||'').match(/HTTP \d+|Not JSON|MOT format|SIRI format|Routes format|Times format|Wrong stop/g)||[];line(reasons.length?reasons.join(' / '):'חיבור לשרת נכשל',9,muted);
  }else if(!times.length){
   line('—',27,muted,true);line('אין תחזית חיה זמינה',10,muted);
-  if(data.diag)line(data.diag.line?'דיווחי 862: '+data.diag.line+' / ישנים: '+data.diag.old:'אין דיווחים לקו 862',9,muted);
+  line(data.provider==='MOT'?'משרד התחבורה':'SIRI',9,muted);
  }else{
   const m=minutes(times[0],now),accent=m<=3?dyn('B35B19','FFC078'):dyn('08796B','72E1C7');
   line(m===0?'עכשיו':String(m),m===0?24:34,accent,true);
@@ -87,7 +139,7 @@ function render(data){
   if(times.length>1)line('אחריו: '+minutes(times[1],now)+' דק׳',9,muted);
  }
  box.addSpacer();
- line((data.source==='error'?'ניסיון ':data.report?'דיווח ':'נבדק ')+format.string(new Date(data.report||data.checked))+' · v'+VERSION,9,muted);
+ line((data.source==='error'?'ניסיון ':data.report?'דיווח ':'נבדק ')+format.string(new Date(data.report||data.checked))+' · '+(data.provider?data.provider+' · ':'')+'v'+VERSION,9,muted);
 
  return w;
 }
