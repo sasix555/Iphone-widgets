@@ -1,7 +1,8 @@
-// Bus 862 Widget 1.4 — Scriptable
-const VERSION='1.4', STOP='20801', LINE='862';
+// Bus 862 Widget 1.5 — Scriptable
+const VERSION='1.5', STOP='20801', LINE='862';
 const ENDPOINT='https://curlbus.app/'+STOP;
 const MAX_REPORT_AGE=300000;
+const FRESH_REPORT_AGE=120000;
 function parseTime(value){
  if(typeof value!=='string'||!value.trim()||/^(none|null)$/i.test(value))return NaN;
  const text=value.trim().replace(' ','T');
@@ -43,7 +44,7 @@ function parseLive(payload,now){
   }
  }
  const arrivals=[...found.values()].sort((a,b)=>a.eta-b.eta);
- return {times:arrivals.map(a=>a.eta),report:arrivals[0]?.seen??null,checked:now,source:'live',diag};
+ return {times:arrivals.map(a=>a.eta),arrivals:arrivals.map(a=>({eta:a.eta,report:a.seen})),report:arrivals[0]?.seen??null,checked:now,source:'live',diag};
 }
 // Current official route planner API; only isRealTime forecasts are accepted.
 const MOT='https://api.bus.gov.il/prod/mot-scheduler-prod/api/he/';
@@ -98,18 +99,38 @@ async function getMOT(){
 async function getCurl(){
  const d=parseLive(await requestJSON(ENDPOINT),Date.now());return {...d,provider:'SIRI'};
 }
+// Compare actual report timestamps, not the moment a request was received.
+// MOT marks forecasts as realtime but does not expose a verified vehicle timestamp
+// in the fields used by this client. Never substitute checked for report.
+function chooseLive(all,now){
+ const good=all.filter(x=>!x.error);
+ const active=good.map(d=>{
+  const arrivals=(d.arrivals||d.times.map((eta,i)=>({eta,report:i===0?d.report??null:null})))
+   .filter(a=>Number.isFinite(a.eta)&&a.eta>=now-30000&&(!Number.isFinite(a.report)||(a.report>=now-MAX_REPORT_AGE&&a.report<=now+30000)))
+   .sort((a,b)=>a.eta-b.eta);
+  return {...d,arrivals,times:arrivals.map(a=>a.eta),report:arrivals[0]?.report??null};
+ }).filter(d=>d.times.length);
+ const fresh=active.filter(d=>Number.isFinite(d.report)&&now-d.report<=FRESH_REPORT_AGE).sort((a,b)=>b.report-a.report);
+ // Prefer a demonstrably fresh vehicle report. Otherwise retain the official
+ // live estimate if available; an undated response is not evidence of freshness.
+ const chosen=fresh[0]||active.find(d=>d.provider==='MOT')||active.sort((a,b)=>(b.report||0)-(a.report||0))[0];
+ if(chosen){
+  const alternate=active.find(d=>d.provider!==chosen.provider);
+  return {...chosen,comparedAt:now,alternate:alternate?{provider:alternate.provider,eta:alternate.times[0],report:alternate.report}:null,
+   difference:alternate?Math.round(Math.abs(chosen.times[0]-alternate.times[0])/60000):null};
+ }
+ if(good.length)return {...good[0],times:[],report:null,otherError:all.find(x=>x.error)?.error};
+ return {times:[],checked:now,source:'error',error:all.map(x=>x.provider+': '+x.error).join(' | ')};
+}
 async function getData(){
- // Query both providers concurrently; prefer a successful current forecast.
  const wrap=async(fn,name)=>{try{return await fn();}catch(e){return {error:String(e),provider:name};}};
  const all=await Promise.all([wrap(getMOT,'MOT'),wrap(getCurl,'SIRI')]);
- const good=all.filter(x=>!x.error),active=good.find(x=>x.times.length);
- if(active)return active;
- if(good.length)return {...good[0],otherError:all.find(x=>x.error)?.error};
- return {times:[],checked:Date.now(),source:'error',error:all.map(x=>x.provider+': '+x.error).join(' | ')};
+ return chooseLive(all,Date.now());
 }
 const dyn=(a,b)=>Color.dynamic(new Color(a),new Color(b));
 const fg=dyn('172B34','F3F7FA'),muted=dyn('65747D','A9BAC3'),bg=dyn('EDF4F6','15242C');
 const format=new DateFormatter();format.locale='he_IL';format.dateFormat='HH:mm';
+format.timeZone='Asia/Jerusalem';
 function minutes(t,now){return Math.max(0,Math.ceil((t-now)/60000));}
 function render(data){
  const w=new ListWidget();w.backgroundColor=bg;w.setPadding(0,0,0,0);w.spacing=0;
@@ -134,12 +155,21 @@ function render(data){
   line(data.provider==='MOT'?'משרד התחבורה':'SIRI',9,muted);
  }else{
   const m=minutes(times[0],now),accent=m<=3?dyn('B35B19','FFC078'):dyn('08796B','72E1C7');
-  line(m===0?'עכשיו':String(m),m===0?24:34,accent,true);
-  line('דקות להגעה · זמן אמת',10,fg);
-  if(times.length>1)line('אחריו: '+minutes(times[1],now)+' דק׳',9,muted);
+  line(m===0?'עכשיו':String(m),m===0?23:34,accent,true);
+  line(m===0?'הגעה צפויה · זמן אמת':'דקות להגעה · זמן אמת',10,fg);
+  const etaText='צפי '+format.string(new Date(times[0]));
+  line(etaText+(times.length>1?' · הבא '+minutes(times[1],now)+' דק׳':''),10,muted);
+  if(Number.isFinite(data.report)){
+   const age=Math.max(0,Math.floor((now-data.report)/60000));
+   line('דיווח '+format.string(new Date(data.report))+(now-data.report>FRESH_REPORT_AGE?' · ישן':''),
+    9,now-data.report>FRESH_REPORT_AGE?dyn('B35B19','FFC078'):muted);
+  }else{
+   line('שעת דיווח לא זמינה',9,dyn('996515','FFD07C'));
+  }
+  if(data.difference!=null&&data.difference>=3)line('פער בין מקורות: '+data.difference+' דק׳',9,dyn('996515','FFD07C'));
  }
  box.addSpacer();
- line((data.source==='error'?'ניסיון ':data.report?'דיווח ':'נבדק ')+format.string(new Date(data.report||data.checked))+' · '+(data.provider?data.provider+' · ':'')+'v'+VERSION,9,muted);
+ line((data.source==='error'?'ניסיון ':'נבדק ')+format.string(new Date(data.checked))+' · '+(data.provider?data.provider+' · ':'')+'v'+VERSION,9,muted);
 
  return w;
 }
